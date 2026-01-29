@@ -1,15 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"html/template"
-	"io"
-	"net/http"
-	"net/url"
+	"log"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/chromedp"
 )
 
 // API Response structures
@@ -21,32 +23,32 @@ type JobSearchResponse struct {
 }
 
 type Stellenangebot struct {
-	Hashid               string `json:"hashId"`
-	Beruf                string `json:"beruf"`
-	Titel                string `json:"titel"`
-	Refnr                string `json:"refnr"`
-	Arbeitgeber          string `json:"arbeitgeber"`
-	ArbeitgeberHashId    string `json:"arbeitgeberHashId"`
-	ArbeitgeberLogo      string `json:"arbeitgeberLogo"`
-	Arbeitsort           Ort    `json:"arbeitsort"`
-	Eintrittsdatum       string `json:"eintrittsdatum"`
-	Aktualitaet          string `json:"aktualitaet"`
-	ModifikationsTimestamp string `json:"modifikationsTimestamp"`
-	Veroeffentlicht      string `json:"veroeffentlicht"`
-	Befristung           string `json:"befristung"`
-	Externeurl           string `json:"externeUrl"`
-	Angebotsart          string `json:"angebotsart"`
-	Arbeitszeit          string `json:"arbeitszeit"`
-	Arbeitszeitmodelle   []string `json:"arbeitszeitmodelle"`
-	Verguetung           string `json:"verguetung"`
+	Hashid                 string   `json:"hashId"`
+	Beruf                  string   `json:"beruf"`
+	Titel                  string   `json:"titel"`
+	Refnr                  string   `json:"refnr"`
+	Arbeitgeber            string   `json:"arbeitgeber"`
+	ArbeitgeberHashId      string   `json:"arbeitgeberHashId"`
+	ArbeitgeberLogo        string   `json:"arbeitgeberLogo"`
+	Arbeitsort             Ort      `json:"arbeitsort"`
+	Eintrittsdatum         string   `json:"eintrittsdatum"`
+	Aktualitaet            string   `json:"aktualitaet"`
+	ModifikationsTimestamp string   `json:"modifikationsTimestamp"`
+	Veroeffentlicht        string   `json:"veroeffentlicht"`
+	Befristung             string   `json:"befristung"`
+	Externeurl             string   `json:"externeUrl"`
+	Angebotsart            string   `json:"angebotsart"`
+	Arbeitszeit            string   `json:"arbeitszeit"`
+	Arbeitszeitmodelle     []string `json:"arbeitszeitmodelle"`
+	Verguetung             string   `json:"verguetung"`
 }
 
 type Ort struct {
-	Ort        string  `json:"ort"`
-	Plz        string  `json:"plz"`
-	Region     string  `json:"region"`
-	Land       string  `json:"land"`
-	Strasse    string  `json:"strasse"`
+	Ort         string       `json:"ort"`
+	Plz         string       `json:"plz"`
+	Region      string       `json:"region"`
+	Land        string       `json:"land"`
+	Strasse     string       `json:"strasse"`
 	Koordinaten *Koordinaten `json:"koordinaten"`
 }
 
@@ -57,86 +59,91 @@ type Koordinaten struct {
 
 // SearchParams holds the search parameters
 type SearchParams struct {
-	Angebotsart       string
-	Was               string
-	Arbeitsort        string
+	Angebotsart         string
+	Was                 string
+	Arbeitsort          string
 	Veroeffentlichtseit string
-	Page              int
-	Size              int
 }
 
-// DefaultSearchParams returns default search parameters
-func DefaultSearchParams() SearchParams {
-	return SearchParams{
-		Angebotsart:       "1",          // Arbeit (Work)
-		Was:               "Java",
-		Arbeitsort:        "Berlin;Magdeburg",
-		Veroeffentlichtseit: "0",        // Today
-		Page:              1,
-		Size:              100,
-	}
-}
-
-// BuildURL constructs the API URL with parameters
+// BuildURL constructs the search URL
 func (p SearchParams) BuildURL() string {
-	baseURL := "https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v6/jobs"
-	
-	params := url.Values{}
-	params.Set("angebotsart", p.Angebotsart)
-	params.Set("was", p.Was)
-	params.Set("arbeitsort", p.Arbeitsort)
-	params.Set("veroeffentlichtseit", p.Veroeffentlichtseit)
-	params.Set("page", fmt.Sprintf("%d", p.Page))
-	params.Set("size", fmt.Sprintf("%d", p.Size))
-	params.Set("pav", "false")
-	params.Set("facetten", "false")
-	
-	return baseURL + "?" + params.Encode()
+	return fmt.Sprintf(
+		"https://www.arbeitsagentur.de/jobsuche/suche?angebotsart=%s&was=%s&arbeitsort=%s&veroeffentlichtseit=%s",
+		p.Angebotsart,
+		p.Was,
+		p.Arbeitsort,
+		p.Veroeffentlichtseit,
+	)
 }
 
-// FetchJobs fetches job listings from the API
-func FetchJobs(params SearchParams) (*JobSearchResponse, error) {
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-	}
-	
-	apiURL := params.BuildURL()
-	fmt.Printf("Fetching jobs from: %s\n", apiURL)
-	
-	req, err := http.NewRequest("GET", apiURL, nil)
+// FetchJobsWithBrowser uses chromedp to fetch jobs by intercepting API responses
+func FetchJobsWithBrowser(params SearchParams) (*JobSearchResponse, error) {
+	// Create context with timeout
+	ctx, cancel := chromedp.NewContext(context.Background(), chromedp.WithLogf(log.Printf))
+	defer cancel()
+
+	ctx, cancel = context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	var jobsResponse *JobSearchResponse
+	var captureErr error
+
+	// Set up network event listening
+	chromedp.ListenTarget(ctx, func(ev interface{}) {
+		switch e := ev.(type) {
+		case *network.EventResponseReceived:
+			if strings.Contains(e.Response.URL, "jobboerse/jobsuche-service") && strings.Contains(e.Response.URL, "/jobs") {
+				go func() {
+					// Get response body
+					bodyCtx := ctx
+					var body []byte
+					err := chromedp.Run(bodyCtx, chromedp.ActionFunc(func(ctx context.Context) error {
+						var err error
+						body, err = network.GetResponseBody(e.RequestID).Do(ctx)
+						return err
+					}))
+					if err != nil {
+						captureErr = err
+						return
+					}
+
+					var resp JobSearchResponse
+					if err := json.Unmarshal(body, &resp); err != nil {
+						captureErr = err
+						return
+					}
+					jobsResponse = &resp
+				}()
+			}
+		}
+	})
+
+	searchURL := params.BuildURL()
+	fmt.Printf("Opening browser at: %s\n", searchURL)
+
+	// Navigate and wait for page to load
+	err := chromedp.Run(ctx,
+		network.Enable(),
+		chromedp.Navigate(searchURL),
+		// Wait for the job results to appear
+		chromedp.WaitVisible(`[class*="ergebnisliste"]`, chromedp.ByQuery),
+		// Give some extra time for API response
+		chromedp.Sleep(3*time.Second),
+	)
+
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("chromedp error: %w", err)
 	}
-	
-	// Set headers to mimic browser request
-	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9,de;q=0.8")
-	req.Header.Set("Origin", "https://www.arbeitsagentur.de")
-	req.Header.Set("Referer", "https://www.arbeitsagentur.de/")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-	
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch jobs: %w", err)
+
+	if captureErr != nil {
+		return nil, fmt.Errorf("capture error: %w", captureErr)
 	}
-	defer resp.Body.Close()
-	
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(body))
+
+	if jobsResponse == nil {
+		return nil, fmt.Errorf("no job response captured")
 	}
-	
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-	
-	var result JobSearchResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse JSON: %w", err)
-	}
-	
-	return &result, nil
+
+	return jobsResponse, nil
 }
 
 // GenerateHTML creates an HTML file with the job listings
@@ -538,20 +545,20 @@ func GenerateHTML(jobs *JobSearchResponse, params SearchParams, filename string)
 			return a + b
 		},
 	})
-	
+
 	tmpl, err := tmpl.Parse(htmlTemplate)
 	if err != nil {
 		return fmt.Errorf("failed to parse template: %w", err)
 	}
-	
+
 	file, err := os.Create(filename)
 	if err != nil {
 		return fmt.Errorf("failed to create file: %w", err)
 	}
 	defer file.Close()
-	
+
 	locations := strings.ReplaceAll(params.Arbeitsort, ";", ", ")
-	
+
 	data := struct {
 		Jobs        []Stellenangebot
 		TotalJobs   int
@@ -567,11 +574,11 @@ func GenerateHTML(jobs *JobSearchResponse, params SearchParams, filename string)
 		Timestamp:   time.Now().Format("15:04"),
 		GeneratedAt: time.Now().Format("02.01.2006 15:04:05"),
 	}
-	
+
 	if err := tmpl.Execute(file, data); err != nil {
 		return fmt.Errorf("failed to execute template: %w", err)
 	}
-	
+
 	return nil
 }
 
@@ -581,38 +588,43 @@ func main() {
 	fmt.Println("║     Parsing jobs from Bundesagentur für Arbeit           ║")
 	fmt.Println("╚══════════════════════════════════════════════════════════╝")
 	fmt.Println()
-	
-	// Use default search parameters matching the URL
-	params := DefaultSearchParams()
-	
+
+	// Search parameters matching the URL
+	params := SearchParams{
+		Angebotsart:         "1",
+		Was:                 "Java",
+		Arbeitsort:          "Berlin;Magdeburg",
+		Veroeffentlichtseit: "0",
+	}
+
 	fmt.Printf("Search Parameters:\n")
 	fmt.Printf("  • Search Term: %s\n", params.Was)
 	fmt.Printf("  • Locations: %s\n", params.Arbeitsort)
 	fmt.Printf("  • Type: Arbeit (Work)\n")
 	fmt.Printf("  • Published: Today\n")
 	fmt.Println()
-	
-	// Fetch jobs
-	fmt.Println("⏳ Fetching jobs...")
-	jobs, err := FetchJobs(params)
+
+	// Fetch jobs using headless browser
+	fmt.Println("⏳ Starting headless browser to fetch jobs...")
+	jobs, err := FetchJobsWithBrowser(params)
 	if err != nil {
 		fmt.Printf("❌ Error fetching jobs: %v\n", err)
 		os.Exit(1)
 	}
-	
+
 	fmt.Printf("✅ Found %d jobs (showing %d)\n", jobs.MaxErgebnisse, len(jobs.Stellenangebote))
 	fmt.Println()
-	
+
 	// Print job summary
 	if len(jobs.Stellenangebote) > 0 {
 		fmt.Println("📋 Job Listings Preview:")
 		fmt.Println(strings.Repeat("─", 60))
-		
+
 		limit := 5
 		if len(jobs.Stellenangebote) < limit {
 			limit = len(jobs.Stellenangebote)
 		}
-		
+
 		for i, job := range jobs.Stellenangebote[:limit] {
 			fmt.Printf("%d. %s\n", i+1, job.Titel)
 			if job.Arbeitgeber != "" {
@@ -626,22 +638,21 @@ func main() {
 			}
 			fmt.Println()
 		}
-		
+
 		if len(jobs.Stellenangebote) > limit {
 			fmt.Printf("   ... and %d more jobs\n", len(jobs.Stellenangebote)-limit)
 		}
 	}
-	
+
 	// Generate HTML
 	outputFile := "jobs.html"
 	fmt.Printf("\n📄 Generating HTML file: %s\n", outputFile)
-	
+
 	if err := GenerateHTML(jobs, params, outputFile); err != nil {
 		fmt.Printf("❌ Error generating HTML: %v\n", err)
 		os.Exit(1)
 	}
-	
+
 	fmt.Printf("✅ Successfully generated %s\n", outputFile)
 	fmt.Println("\n🎉 Done! Open the HTML file in your browser to view the results.")
 }
-
