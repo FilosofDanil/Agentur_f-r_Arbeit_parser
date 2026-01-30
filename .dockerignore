@@ -1,0 +1,30 @@
+# Binaries
+*.exe
+arbeitsagentur-parser
+
+# Output files
+page_source.html
+page_content.txt
+page_screenshot.png
+debug_screenshot.png
+jobs.html
+output/
+
+# Git
+.git
+.gitignore
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Documentation
+README.md
+LICENSE
+
