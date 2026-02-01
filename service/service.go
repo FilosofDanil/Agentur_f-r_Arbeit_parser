@@ -16,7 +16,6 @@ type ParserService struct {
 type ParseResult struct {
 	HTML        string
 	TextContent string
-	Screenshot  []byte
 	PageTitle   string
 	PageURL     string
 }
@@ -66,7 +65,6 @@ func (ps *ParserService) ParseJobSearchPage(searchURL string) (*ParseResult, err
 
 	var html, textContent string
 	var pageTitle, pageURL string
-	var buf []byte
 
 	err := chromedp.Run(ctx,
 		chromedp.Navigate(searchURL),
@@ -75,7 +73,6 @@ func (ps *ParserService) ParseJobSearchPage(searchURL string) (*ParseResult, err
 		chromedp.Location(&pageURL),
 		chromedp.OuterHTML("html", &html),
 		chromedp.Evaluate(`document.body.innerText`, &textContent),
-		chromedp.CaptureScreenshot(&buf),
 	)
 
 	if err != nil {
@@ -85,7 +82,6 @@ func (ps *ParserService) ParseJobSearchPage(searchURL string) (*ParseResult, err
 	return &ParseResult{
 		HTML:        html,
 		TextContent: textContent,
-		Screenshot:  buf,
 		PageTitle:   pageTitle,
 		PageURL:     pageURL,
 	}, nil
