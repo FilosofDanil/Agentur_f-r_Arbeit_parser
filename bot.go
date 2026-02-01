@@ -21,10 +21,11 @@ const (
 )
 
 type UserSession struct {
-	State  UserState
-	Cities []string
-	Job    string
-	Days   string
+	State     UserState
+	Cities    []string
+	Job       string
+	Days      string
+	MessageID int
 }
 
 type TelegramBot struct {
@@ -94,7 +95,71 @@ func (tb *TelegramBot) handleStartCommand(message *tgbotapi.Message) {
 		Cities: []string{},
 	}
 
-	tb.sendMessage(chatID, "Welcome! Let's set up your job search.\n\nPlease select cities where you want to search for jobs.\nType city names separated by commas, or type 'done' when finished.\n\nAvailable cities:\n"+strings.Join(availableCities, ", "))
+	tb.showCitySelection(chatID)
+}
+
+func (tb *TelegramBot) showCitySelection(chatID int64) {
+	session := tb.sessions[chatID]
+
+	text := "🏙️ Select cities for job search:\n\n"
+	if len(session.Cities) > 0 {
+		text += "✅ Selected: " + strings.Join(session.Cities, ", ") + "\n\n"
+	}
+	text += "Click cities below:"
+
+	keyboard := tb.buildCityKeyboard(session.Cities)
+
+	msg := tgbotapi.NewMessage(chatID, text)
+	msg.ReplyMarkup = keyboard
+	sent, _ := tb.bot.Send(msg)
+	session.MessageID = sent.MessageID
+}
+
+func (tb *TelegramBot) buildCityKeyboard(selectedCities []string) tgbotapi.InlineKeyboardMarkup {
+	var rows [][]tgbotapi.InlineKeyboardButton
+
+	var row []tgbotapi.InlineKeyboardButton
+	for i, city := range availableCities {
+		prefix := ""
+		if tb.contains(selectedCities, city) {
+			prefix = "✅ "
+		}
+
+		btn := tgbotapi.NewInlineKeyboardButtonData(prefix+city, "city:"+city)
+		row = append(row, btn)
+
+		if (i+1)%2 == 0 || i == len(availableCities)-1 {
+			rows = append(rows, row)
+			row = []tgbotapi.InlineKeyboardButton{}
+		}
+	}
+
+	doneBtn := tgbotapi.NewInlineKeyboardButtonData("✅ Done", "city:done")
+	rows = append(rows, []tgbotapi.InlineKeyboardButton{doneBtn})
+
+	return tgbotapi.NewInlineKeyboardMarkup(rows...)
+}
+
+func (tb *TelegramBot) showTimeframeSelection(chatID int64) {
+	text := "📅 How many days back should we search?"
+
+	keyboard := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("📆 Today", "days:0"),
+			tgbotapi.NewInlineKeyboardButtonData("📆 2 Days", "days:1"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("📆 3 Days", "days:2"),
+			tgbotapi.NewInlineKeyboardButtonData("📆 Week", "days:3"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("📆 All Jobs", "days:10"),
+		),
+	)
+
+	msg := tgbotapi.NewMessage(chatID, text)
+	msg.ReplyMarkup = keyboard
+	tb.bot.Send(msg)
 }
 
 func (tb *TelegramBot) handleText(message *tgbotapi.Message) {
@@ -106,43 +171,10 @@ func (tb *TelegramBot) handleText(message *tgbotapi.Message) {
 		return
 	}
 
-	switch session.State {
-	case StateAwaitingCities:
-		tb.handleCitiesInput(chatID, message.Text, session)
-	case StateAwaitingJob:
+	if session.State == StateAwaitingJob {
 		tb.handleJobInput(chatID, message.Text, session)
-	case StateAwaitingDays:
-		tb.handleDaysInput(chatID, message.Text, session)
-	}
-}
-
-func (tb *TelegramBot) handleCitiesInput(chatID int64, text string, session *UserSession) {
-	text = strings.TrimSpace(text)
-
-	if strings.ToLower(text) == "done" {
-		if len(session.Cities) == 0 {
-			tb.sendMessage(chatID, "Please add at least one city before proceeding.")
-			return
-		}
-		session.State = StateAwaitingJob
-		tb.sendMessage(chatID, fmt.Sprintf("Selected cities: %s\n\nNow, what job are you looking for? (e.g., Java, Python, Manager)", strings.Join(session.Cities, ", ")))
-		return
-	}
-
-	cities := strings.Split(text, ",")
-	for _, city := range cities {
-		city = strings.TrimSpace(city)
-		if city != "" && tb.isCityValid(city) {
-			if !tb.contains(session.Cities, city) {
-				session.Cities = append(session.Cities, city)
-			}
-		}
-	}
-
-	if len(session.Cities) > 0 {
-		tb.sendMessage(chatID, fmt.Sprintf("Added cities: %s\n\nAdd more cities or type 'done' to continue.", strings.Join(session.Cities, ", ")))
 	} else {
-		tb.sendMessage(chatID, "No valid cities found. Please check the list and try again.")
+		tb.sendMessage(chatID, "Please use the buttons to make your selection.")
 	}
 }
 
@@ -150,19 +182,85 @@ func (tb *TelegramBot) handleJobInput(chatID int64, text string, session *UserSe
 	session.Job = strings.TrimSpace(text)
 	session.State = StateAwaitingDays
 
-	tb.sendMessage(chatID, "Great! How many days back should we search?\nOptions:\n0 - Today\n1 - Last 2 days\n2 - Last 3 days\n3 - Last week\n10 - All jobs")
+	tb.showTimeframeSelection(chatID)
 }
 
-func (tb *TelegramBot) handleDaysInput(chatID int64, text string, session *UserSession) {
-	text = strings.TrimSpace(text)
+func (tb *TelegramBot) handleCallbackQuery(query *tgbotapi.CallbackQuery) {
+	chatID := query.Message.Chat.ID
+	session, exists := tb.sessions[chatID]
 
-	validDays := map[string]bool{"0": true, "1": true, "2": true, "3": true, "10": true}
-	if !validDays[text] {
-		tb.sendMessage(chatID, "Invalid option. Please choose: 0, 1, 2, 3, or 10")
+	if !exists {
+		tb.answerCallback(query.ID, "Session expired. Please /start again.")
 		return
 	}
 
-	session.Days = text
+	parts := strings.Split(query.Data, ":")
+	if len(parts) != 2 {
+		tb.answerCallback(query.ID, "Invalid selection")
+		return
+	}
+
+	action := parts[0]
+	value := parts[1]
+
+	switch action {
+	case "city":
+		tb.handleCityCallback(query, session, value)
+	case "days":
+		tb.handleDaysCallback(query, session, value)
+	}
+}
+
+func (tb *TelegramBot) handleCityCallback(query *tgbotapi.CallbackQuery, session *UserSession, city string) {
+	chatID := query.Message.Chat.ID
+
+	if city == "done" {
+		if len(session.Cities) == 0 {
+			tb.answerCallback(query.ID, "Please select at least one city!")
+			return
+		}
+
+		tb.answerCallback(query.ID, "Cities confirmed!")
+		session.State = StateAwaitingJob
+
+		tb.sendMessage(chatID, fmt.Sprintf("✅ Selected cities: %s\n\n💼 Now, what job are you looking for?\n(e.g., Java, Python Developer, Manager)", strings.Join(session.Cities, ", ")))
+		return
+	}
+
+	if tb.contains(session.Cities, city) {
+		session.Cities = tb.remove(session.Cities, city)
+		tb.answerCallback(query.ID, "Removed: "+city)
+	} else {
+		session.Cities = append(session.Cities, city)
+		tb.answerCallback(query.ID, "Added: "+city)
+	}
+
+	text := "🏙️ Select cities for job search:\n\n"
+	if len(session.Cities) > 0 {
+		text += "✅ Selected: " + strings.Join(session.Cities, ", ") + "\n\n"
+	}
+	text += "Click cities below:"
+
+	keyboard := tb.buildCityKeyboard(session.Cities)
+	edit := tgbotapi.NewEditMessageText(chatID, query.Message.MessageID, text)
+	edit.ReplyMarkup = &keyboard
+	tb.bot.Send(edit)
+}
+
+func (tb *TelegramBot) handleDaysCallback(query *tgbotapi.CallbackQuery, session *UserSession, days string) {
+	chatID := query.Message.Chat.ID
+
+	session.Days = days
+
+	labels := map[string]string{
+		"0":  "Today",
+		"1":  "Last 2 days",
+		"2":  "Last 3 days",
+		"3":  "Last week",
+		"10": "All jobs",
+	}
+
+	tb.answerCallback(query.ID, "Selected: "+labels[days])
 	tb.startParsing(chatID, session)
 }
 
@@ -202,23 +300,14 @@ func (tb *TelegramBot) startParsing(chatID int64, session *UserSession) {
 	delete(tb.sessions, chatID)
 }
 
-func (tb *TelegramBot) handleCallbackQuery(query *tgbotapi.CallbackQuery) {
-	callback := tgbotapi.NewCallback(query.ID, "Received")
-	tb.bot.Request(callback)
-}
-
 func (tb *TelegramBot) sendMessage(chatID int64, text string) {
 	msg := tgbotapi.NewMessage(chatID, text)
 	tb.bot.Send(msg)
 }
 
-func (tb *TelegramBot) isCityValid(city string) bool {
-	for _, validCity := range availableCities {
-		if strings.EqualFold(city, validCity) {
-			return true
-		}
-	}
-	return false
+func (tb *TelegramBot) answerCallback(callbackID, text string) {
+	callback := tgbotapi.NewCallback(callbackID, text)
+	tb.bot.Request(callback)
 }
 
 func (tb *TelegramBot) contains(slice []string, item string) bool {
@@ -228,4 +317,14 @@ func (tb *TelegramBot) contains(slice []string, item string) bool {
 		}
 	}
 	return false
+}
+
+func (tb *TelegramBot) remove(slice []string, item string) []string {
+	result := []string{}
+	for _, s := range slice {
+		if !strings.EqualFold(s, item) {
+			result = append(result, s)
+		}
+	}
+	return result
 }
