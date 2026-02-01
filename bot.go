@@ -282,7 +282,14 @@ func (tb *TelegramBot) startParsing(chatID int64, session *UserSession) {
 		return
 	}
 
-	tb.sendMessage(chatID, fmt.Sprintf("✅ Page title: %s\n✅ Page URL: %s", result.PageTitle, result.PageURL))
+	tb.sendMessage(chatID, fmt.Sprintf("✅ Page title: %s\n✅ Page URL: %s\n✅ Found %d jobs", result.PageTitle, result.PageURL, len(result.Jobs)))
+
+	if len(result.Jobs) > 0 {
+		jobListText := tb.formatJobList(result.Jobs)
+		tb.sendMessage(chatID, jobListText)
+	} else {
+		tb.sendMessage(chatID, "ℹ️ No jobs found with the specified criteria. The page structure might have changed or there are no matching jobs.")
+	}
 
 	os.WriteFile("page_source.html", []byte(result.HTML), 0644)
 	os.WriteFile("page_content.txt", []byte(result.TextContent), 0644)
@@ -298,6 +305,41 @@ func (tb *TelegramBot) startParsing(chatID int64, session *UserSession) {
 	tb.sendMessage(chatID, "🎉 Done! Check the files above.")
 
 	delete(tb.sessions, chatID)
+}
+
+func (tb *TelegramBot) formatJobList(jobs []service.JobItem) string {
+	if len(jobs) == 0 {
+		return "No jobs found."
+	}
+
+	var builder strings.Builder
+	builder.WriteString(fmt.Sprintf("📋 Job Listings (%d found):\n\n", len(jobs)))
+
+	maxDisplay := 10
+	if len(jobs) < maxDisplay {
+		maxDisplay = len(jobs)
+	}
+
+	for i := 0; i < maxDisplay; i++ {
+		job := jobs[i]
+		builder.WriteString(fmt.Sprintf("🔹 %d. %s\n", job.Number, job.Title))
+
+		if job.DatePosted != "" {
+			builder.WriteString(fmt.Sprintf("   📅 Posted: %s\n", job.DatePosted))
+		}
+
+		if job.Link != "" {
+			builder.WriteString(fmt.Sprintf("   🔗 %s\n", job.Link))
+		}
+
+		builder.WriteString("\n")
+	}
+
+	if len(jobs) > maxDisplay {
+		builder.WriteString(fmt.Sprintf("... and %d more jobs (see full list in files)\n", len(jobs)-maxDisplay))
+	}
+
+	return builder.String()
 }
 
 func (tb *TelegramBot) sendMessage(chatID int64, text string) {
