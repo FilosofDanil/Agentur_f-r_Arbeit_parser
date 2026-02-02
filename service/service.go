@@ -149,7 +149,7 @@ func extractJobItem(n *html.Node, number int) JobItem {
 			}
 
 			if node.Data == "a" && job.Link == "" {
-				for _, attr := range node.Attributes {
+				for _, attr := range node.Attr {
 					if attr.Key == "href" {
 						href := attr.Val
 						if strings.Contains(href, "/jobsuche/") || strings.Contains(href, "jobId") {
